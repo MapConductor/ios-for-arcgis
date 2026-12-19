@@ -286,7 +286,7 @@ private final class ArcGISMapViewModel: ObservableObject, MarkerRenderingSupport
 
     private(set) var controller: ArcGISMapViewController?
     private var hullPolygonController: ArcGISPolygonOverlayController?
-    private var overlayScope: MapOverlayScope?
+    private var binder: MapViewBinder?
     @Published private(set) var didBind = false
     private let serviceRegistrations = MapServiceRegistrations()
     private var dragState: MarkerDragState = .idle
@@ -535,14 +535,15 @@ private final class ArcGISMapViewModel: ObservableObject, MarkerRenderingSupport
         // 他の 11 プロバイダは最初から登録している。
         controller.registerOverlayController(controller.rasterLayerController)
 
-        let overlayScope = MapOverlayScope()
-        self.overlayScope = overlayScope
-        bindOverlayCollector(overlayScope.circleCollector, to: controller.circleController)
-        bindOverlayCollector(overlayScope.polylineCollector, to: controller.polylineController)
-        bindOverlayCollector(overlayScope.polygonCollector, to: controller.polygonController)
-        bindOverlayCollector(overlayScope.rasterLayerCollector, to: controller.rasterLayerController)
-        bindOverlayCollector(overlayScope.groundImageCollector, to: controller.groundImageController)
-
+        let binder = MapViewBinder()
+        self.binder = binder
+        binder.bindOverlays(
+            circles: OverlaySink(controller.circleController),
+            polylines: OverlaySink(controller.polylineController),
+            polygons: OverlaySink(controller.polygonController),
+            groundImages: OverlaySink(controller.groundImageController),
+            rasterLayers: OverlaySink(controller.rasterLayerController)
+        )
         state.setController(controller)
         if state.mapDesignType.getValue() != createdDesignId { controller.setMapDesignType(state.mapDesignType) }
         // 拡張モジュール（ヒートマップ等）がオーバーレイコントローラを登録できるようにする。
@@ -627,8 +628,8 @@ private final class ArcGISMapViewModel: ObservableObject, MarkerRenderingSupport
         hullPolygonController = nil
         infoBubbleCoordinator?.unbind()
         infoBubbleCoordinator = nil
-        overlayScope?.clear()
-        overlayScope = nil
+        binder?.unbindOverlays()
+        binder = nil
         didBind = false
         NSLog("[MapConductor][ArcGIS] unbind end")
     }
@@ -926,7 +927,8 @@ private final class ArcGISMapViewModel: ObservableObject, MarkerRenderingSupport
     /// content のラスターレイヤに、タイル方式マーカーの層を合流させて流す。
     private func syncRasterLayers() {
         let tileLayer = currentMarkerTileRasterLayer.map { [$0] } ?? []
-        overlayScope?.rasterLayerCollector.sync(contentRasterLayers + tileLayer)
+        // The binder holds the content's layers; these go on top.
+        binder?.hostRasterLayers = tileLayer
     }
 
     func updateContent(_ content: MapViewContent) async {
@@ -935,20 +937,17 @@ private final class ArcGISMapViewModel: ObservableObject, MarkerRenderingSupport
             return
         }
         controller.markerController.tilingOptions = content.markerTilingOptions
+        let hostContent = binder?.apply(content)
         if hasConnectedStrategy {
             await controller.markerController.syncMarkers([])
         } else {
-            await controller.markerController.syncMarkers(content.markers)
+            await controller.markerController.syncMarkers(hostContent?.markers ?? content.markers)
         }
-        overlayScope?.groundImageCollector.sync(content.groundImages.map { $0.state })
         contentRasterLayers = content.rasterLayers.map { $0.state }
         syncRasterLayers()
-        overlayScope?.circleCollector.sync(content.circles.map { $0.state })
-        overlayScope?.polylineCollector.sync(content.polylines.map { $0.state })
-        overlayScope?.polygonCollector.sync(content.polygons.map { $0.state })
         controller.polygonController.tiler?.refreshIfServerMoved()
-        if controller.polylineController.tiler?.setOptions(content.polylineTilingOptions) == true { overlayScope?.polylineCollector.flush() }
-        if controller.circleController.tiler?.setOptions(content.circleTilingOptions) == true { overlayScope?.circleCollector.flush() }
+        if controller.polylineController.tiler?.setOptions(content.polylineTilingOptions) == true { binder?.scope.polylineCollector.flush() }
+        if controller.circleController.tiler?.setOptions(content.circleTilingOptions) == true { binder?.scope.circleCollector.flush() }
         controller.polylineController.tiler?.refreshIfServerMoved()
         controller.circleController.tiler?.refreshIfServerMoved()
         for handler in content.polygonSyncHandlers {
