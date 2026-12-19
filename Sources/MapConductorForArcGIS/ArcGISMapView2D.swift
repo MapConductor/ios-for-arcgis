@@ -248,7 +248,7 @@ private final class ArcGISMapView2DModel: ObservableObject {
     private var cameraMoveEndWorkItem: DispatchWorkItem?
     private let cameraMoveEndDebounceSeconds = 0.18
     private var hullPolygonController: ArcGISPolygonOverlayController?
-    private var overlayScope: MapOverlayScope?
+    private var binder: MapViewBinder?
     @Published private(set) var didBind = false
     private let serviceRegistrations = MapServiceRegistrations()
     /// タイル方式マーカーのラスターレイヤ（3D の同名プロパティと同じ役割）。
@@ -548,14 +548,15 @@ private final class ArcGISMapView2DModel: ObservableObject {
         // 他の 11 プロバイダは最初から登録している。
         controller.registerOverlayController(controller.rasterLayerController)
 
-        let overlayScope = MapOverlayScope()
-        self.overlayScope = overlayScope
-        bindOverlayCollector(overlayScope.circleCollector, to: controller.circleController)
-        bindOverlayCollector(overlayScope.polylineCollector, to: controller.polylineController)
-        bindOverlayCollector(overlayScope.polygonCollector, to: controller.polygonController)
-        bindOverlayCollector(overlayScope.rasterLayerCollector, to: controller.rasterLayerController)
-        bindOverlayCollector(overlayScope.groundImageCollector, to: controller.groundImageController)
-
+        let binder = MapViewBinder()
+        self.binder = binder
+        binder.bindOverlays(
+            circles: OverlaySink(controller.circleController),
+            polylines: OverlaySink(controller.polylineController),
+            polygons: OverlaySink(controller.polygonController),
+            groundImages: OverlaySink(controller.groundImageController),
+            rasterLayers: OverlaySink(controller.rasterLayerController)
+        )
         state.setController(controller)
         if state.mapDesignType.getValue() != createdDesignId { controller.setMapDesignType(state.mapDesignType) }
         // 拡張モジュール（ヒートマップ等）がオーバーレイコントローラを登録できるようにする。
@@ -650,8 +651,8 @@ private final class ArcGISMapView2DModel: ObservableObject {
         state.setMapView2DHolder(nil)
         controller = nil
         hullPolygonController = nil
-        overlayScope?.clear()
-        overlayScope = nil
+        binder?.unbindOverlays()
+        binder = nil
         didBind = false
     }
 
@@ -736,7 +737,8 @@ private final class ArcGISMapView2DModel: ObservableObject {
     /// content のラスターレイヤに、タイル方式マーカーの層を合流させて流す。
     private func syncRasterLayers() {
         let tileLayer = currentMarkerTileRasterLayer.map { [$0] } ?? []
-        overlayScope?.rasterLayerCollector.sync(contentRasterLayers + tileLayer)
+        // The binder holds the content's layers; these go on top.
+        binder?.hostRasterLayers = tileLayer
     }
 
     func updateContent(_ content: MapViewContent) async {
@@ -745,12 +747,11 @@ private final class ArcGISMapView2DModel: ObservableObject {
         // 大量マーカーのページで全件が既定のタイル担当（minMarkerCount=2000）に降格され、
         // かつタイルレイヤの受け口も無いため**何も表示されない**（postoffice で顕在化）。
         controller.markerController.tilingOptions = content.markerTilingOptions
-        await controller.markerController.syncMarkers(content.markers)
-        overlayScope?.polylineCollector.sync(content.polylines.map { $0.state })
-        overlayScope?.polygonCollector.sync(content.polygons.map { $0.state })
+        let hostContent = binder?.apply(content)
+        await controller.markerController.syncMarkers(hostContent?.markers ?? content.markers)
         controller.polygonController.tiler?.refreshIfServerMoved()
-        if controller.polylineController.tiler?.setOptions(content.polylineTilingOptions) == true { overlayScope?.polylineCollector.flush() }
-        if controller.circleController.tiler?.setOptions(content.circleTilingOptions) == true { overlayScope?.circleCollector.flush() }
+        if controller.polylineController.tiler?.setOptions(content.polylineTilingOptions) == true { binder?.scope.polylineCollector.flush() }
+        if controller.circleController.tiler?.setOptions(content.circleTilingOptions) == true { binder?.scope.circleCollector.flush() }
         controller.polylineController.tiler?.refreshIfServerMoved()
         controller.circleController.tiler?.refreshIfServerMoved()
         for handler in content.polygonSyncHandlers {
@@ -759,8 +760,6 @@ private final class ArcGISMapView2DModel: ObservableObject {
                 await hullController?.add(data: states)
             }
         }
-        overlayScope?.circleCollector.sync(content.circles.map { $0.state })
-        overlayScope?.groundImageCollector.sync(content.groundImages.map { $0.state })
         // タイル方式マーカーのラスターレイヤを content のレイヤに合流させる
         // （syncMarkers が先。その中で markerTileRasterLayerCallback が発火して
         // currentMarkerTileRasterLayer が更新される）。
