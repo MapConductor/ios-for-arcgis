@@ -242,6 +242,7 @@ private final class ArcGISMapView2DModel: ObservableObject {
     /// コンテナ。3D 側 `ArcGISMapViewModel` と同じ構成。
     let infoBubbleContainer = PassthroughContainerView()
     private var infoBubbleCoordinator: InfoBubbleOverlayCoordinator?
+    private var markerAnimationCoordinator: MarkerAnimationOverlayCoordinator?
     /// ArcGIS 2D はカメラ停止イベントを持たないため、`onViewpointChanged` の停止を
     /// デバウンスして「停止」とみなし、範囲制限の補正とカメラ停止の通知をする（3D 側と
     /// 同じ考え方、android-for-arcgis の `cameraMoveEndDebounceMs` に対応）。
@@ -550,13 +551,6 @@ private final class ArcGISMapView2DModel: ObservableObject {
 
         let binder = MapViewBinder()
         self.binder = binder
-        binder.bindOverlays(
-            circles: OverlaySink(controller.circleController),
-            polylines: OverlaySink(controller.polylineController),
-            polygons: OverlaySink(controller.polygonController),
-            groundImages: OverlaySink(controller.groundImageController),
-            rasterLayers: OverlaySink(controller.rasterLayerController)
-        )
         state.setController(controller)
         if state.mapDesignType.getValue() != createdDesignId { controller.setMapDesignType(state.mapDesignType) }
         // 拡張モジュール（ヒートマップ等）がオーバーレイコントローラを登録できるようにする。
@@ -593,7 +587,7 @@ private final class ArcGISMapView2DModel: ObservableObject {
         // 投影は**必ず入れ物の座標へ畳む**こと。`container.screenPoint` は内側の
         // `MapView` の座標を返し、傾いているとき（と、かつて常時 200% だったとき）は
         // 入れ物と食い違う。素で使うと InfoBubble がタップからかなり離れた位置に出る。
-        infoBubbleCoordinator = InfoBubbleOverlayCoordinator(
+        let infoBubbleCoordinator = InfoBubbleOverlayCoordinator(
             container: infoBubbleContainer,
             project: { [weak self] point in
                 guard let container = self?.container,
@@ -610,10 +604,11 @@ private final class ArcGISMapView2DModel: ObservableObject {
                 return MarkerIconMetrics(size: icon.size, anchor: icon.anchor, infoAnchor: icon.infoAnchor)
             }
         )
+        self.infoBubbleCoordinator = infoBubbleCoordinator
 
         // Screen-space marker animation layer: shares the info-bubble
         // container (inserted below the bubbles) and the same projection.
-        markerController.renderer.animationOverlay = MarkerAnimationOverlayCoordinator(
+        markerAnimationCoordinator = MarkerAnimationOverlayCoordinator(
             container: infoBubbleContainer,
             project: { [weak self] point in
                 guard let container = self?.container,
@@ -621,12 +616,23 @@ private final class ArcGISMapView2DModel: ObservableObject {
                 else { return nil }
                 return container.fromInnerToSurface(inner)
             },
-            projectionGate: Self.screenProjectionGate(state: state, feature: "marker animation overlay")
+            projectionGate: Self.screenProjectionGate(state: state, feature: "marker animation overlay"),
+            store: binder.scope.markerAnimations
+        )
+        binder.bindOverlays(
+            markers: OverlaySink(markerController),
+            circles: OverlaySink(controller.circleController),
+            polylines: OverlaySink(controller.polylineController),
+            polygons: OverlaySink(controller.polygonController),
+            groundImages: OverlaySink(controller.groundImageController),
+            rasterLayers: OverlaySink(controller.rasterLayerController),
+            infoBubbles: infoBubbleCoordinator,
+            markerAnimations: { [weak markerController] in markerController?.renderer.animationOverlay = $0 }
         )
     }
 
     func syncInfoBubbles(_ bubbles: [InfoBubble]) {
-        infoBubbleCoordinator?.syncInfoBubbles(bubbles)
+        binder?.applyInfoBubbles(bubbles)
     }
 
     func updateInfoBubbleLayouts() {
@@ -640,9 +646,11 @@ private final class ArcGISMapView2DModel: ObservableObject {
         serviceRegistrations.disposeAll()
         // クラスタ用レンダラ／コントローラも破棄する。
         strategyManager.clear()
-        controller?.markerController.renderer.animationOverlay?.unbind()
-        controller?.markerController.renderer.animationOverlay = nil
-        infoBubbleCoordinator?.unbind()
+        // Finishes the running marker animations and takes the bubbles off.
+        binder?.unbindOverlays()
+        binder = nil
+        markerAnimationCoordinator?.unbind()
+        markerAnimationCoordinator = nil
         infoBubbleCoordinator = nil
         dragState = .idle
         // 登録済みオーバーレイコントローラ（拡張モジュール含む）を破棄する。
@@ -651,8 +659,6 @@ private final class ArcGISMapView2DModel: ObservableObject {
         state.setMapView2DHolder(nil)
         controller = nil
         hullPolygonController = nil
-        binder?.unbindOverlays()
-        binder = nil
         didBind = false
     }
 
@@ -746,12 +752,11 @@ private final class ArcGISMapView2DModel: ObservableObject {
         // 3D (ArcGISMapView.updateContent) と同じ並び。tilingOptions を渡さないと
         // 大量マーカーのページで全件が既定のタイル担当（minMarkerCount=2000）に降格され、
         // かつタイルレイヤの受け口も無いため**何も表示されない**（postoffice で顕在化）。
-        controller.markerController.tilingOptions = content.markerTilingOptions
-        let hostContent = binder?.apply(content)
-        await controller.markerController.syncMarkers(hostContent?.markers ?? content.markers)
+        binder?.apply(content)
+        controller.markerController.tilingOptions = binder?.scope.markerTilingOptions ?? .Default
         controller.polygonController.tiler?.refreshIfServerMoved()
-        if controller.polylineController.tiler?.setOptions(content.polylineTilingOptions) == true { binder?.scope.polylineCollector.flush() }
-        if controller.circleController.tiler?.setOptions(content.circleTilingOptions) == true { binder?.scope.circleCollector.flush() }
+        if controller.polylineController.tiler?.setOptions(binder?.scope.polylineTilingOptions ?? .Default) == true { binder?.scope.polylineCollector.flush() }
+        if controller.circleController.tiler?.setOptions(binder?.scope.circleTilingOptions ?? .Default) == true { binder?.scope.circleCollector.flush() }
         controller.polylineController.tiler?.refreshIfServerMoved()
         controller.circleController.tiler?.refreshIfServerMoved()
         for handler in content.polygonSyncHandlers {
@@ -761,11 +766,9 @@ private final class ArcGISMapView2DModel: ObservableObject {
             }
         }
         // タイル方式マーカーのラスターレイヤを content のレイヤに合流させる
-        // （syncMarkers が先。その中で markerTileRasterLayerCallback が発火して
-        // currentMarkerTileRasterLayer が更新される）。
+        // （マーカーが変わって層が作り直されたときは markerTileRasterLayerCallback が流す）。
         contentRasterLayers = content.rasterLayers.map { $0.state }
         syncRasterLayers()
-        syncInfoBubbles(content.infoBubbles)
     }
 }
 

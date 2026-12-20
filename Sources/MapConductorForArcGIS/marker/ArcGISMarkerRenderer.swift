@@ -38,7 +38,7 @@ final class ArcGISMarkerRenderer: MarkerOverlayRendererProtocol, MarkerDrawOrder
     /// When set, drop/bounce animations run on the screen-space overlay layer
     /// (projection-independent: correct on tilted/rotated/globe views) and the
     /// native graphic is hidden for the duration.
-    var animationOverlay: MarkerAnimationOverlayCoordinator?
+    var animationOverlay: (any MarkerAnimationOverlayHost)?
 
     init(markerLayer: GraphicsOverlay, container: any ArcGISMapContext) {
         self.markerLayer = markerLayer
