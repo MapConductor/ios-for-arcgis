@@ -313,6 +313,10 @@ private final class ArcGISMapViewModel: ObservableObject, MarkerRenderingSupport
 
     let infoBubbleContainer = PassthroughContainerView()
     private var infoBubbleCoordinator: InfoBubbleOverlayCoordinator?
+    private var markerAnimationCoordinator: MarkerAnimationOverlayCoordinator?
+    /// Whether the plain marker controller was last handed nothing because a
+    /// strategy draws the markers (see the marker sink in `bind`).
+    private var markersHandedToStrategy = false
     /// The design the scene was built with; a design set on the state before
     /// the controller existed is applied once it does.
     private var createdDesignId = ""
@@ -537,13 +541,6 @@ private final class ArcGISMapViewModel: ObservableObject, MarkerRenderingSupport
 
         let binder = MapViewBinder()
         self.binder = binder
-        binder.bindOverlays(
-            circles: OverlaySink(controller.circleController),
-            polylines: OverlaySink(controller.polylineController),
-            polygons: OverlaySink(controller.polygonController),
-            groundImages: OverlaySink(controller.groundImageController),
-            rasterLayers: OverlaySink(controller.rasterLayerController)
-        )
         state.setController(controller)
         if state.mapDesignType.getValue() != createdDesignId { controller.setMapDesignType(state.mapDesignType) }
         // 拡張モジュール（ヒートマップ等）がオーバーレイコントローラを登録できるようにする。
@@ -575,7 +572,7 @@ private final class ArcGISMapViewModel: ObservableObject, MarkerRenderingSupport
             self.syncRasterLayers()
         }
 
-        infoBubbleCoordinator = InfoBubbleOverlayCoordinator(
+        let infoBubbleCoordinator = InfoBubbleOverlayCoordinator(
             container: infoBubbleContainer,
             project: { [weak self] point in
                 guard let proxy = self?.container.proxy?.proxy else { return nil }
@@ -590,16 +587,38 @@ private final class ArcGISMapViewModel: ObservableObject, MarkerRenderingSupport
                 return MarkerIconMetrics(size: icon.size, anchor: icon.anchor, infoAnchor: icon.infoAnchor)
             }
         )
+        self.infoBubbleCoordinator = infoBubbleCoordinator
 
         // Screen-space marker animation layer: shares the info-bubble
         // container (inserted below the bubbles) and the same projection.
-        markerController.renderer.animationOverlay = MarkerAnimationOverlayCoordinator(
+        markerAnimationCoordinator = MarkerAnimationOverlayCoordinator(
             container: infoBubbleContainer,
             project: { [weak self] point in
                 guard let proxy = self?.container.proxy?.proxy else { return nil }
                 return proxy.screenPoint(fromLocation: point.toArcGISPoint(spatialReference: .wgs84))?.screenPoint
             },
-            projectionGate: Self.screenProjectionGate(state: state, feature: "marker animation overlay")
+            projectionGate: Self.screenProjectionGate(state: state, feature: "marker animation overlay"),
+            store: binder.scope.markerAnimations
+        )
+        binder.bindOverlays(
+            // While a strategy (clustering) draws the markers, the plain
+            // controller holds none: the list is handed again when that changes.
+            markers: OverlaySink(
+                add: { [weak self, weak markerController] states in
+                    await markerController?.add(data: self?.hasConnectedStrategy == true ? [] : states)
+                },
+                update: { [weak self, weak markerController] state in
+                    guard self?.hasConnectedStrategy != true else { return }
+                    await markerController?.update(state: state)
+                }
+            ),
+            circles: OverlaySink(controller.circleController),
+            polylines: OverlaySink(controller.polylineController),
+            polygons: OverlaySink(controller.polygonController),
+            groundImages: OverlaySink(controller.groundImageController),
+            rasterLayers: OverlaySink(controller.rasterLayerController),
+            infoBubbles: infoBubbleCoordinator,
+            markerAnimations: { [weak markerController] in markerController?.renderer.animationOverlay = $0 }
         )
         NSLog("[MapConductor][ArcGIS] bind end")
     }
@@ -611,8 +630,12 @@ private final class ArcGISMapViewModel: ObservableObject, MarkerRenderingSupport
         serviceRegistrations.disposeAll()
         NSLog("[MapConductor][ArcGIS] unbind begin")
         dragState = .idle
-        controller?.markerController.renderer.animationOverlay?.unbind()
-        controller?.markerController.renderer.animationOverlay = nil
+        // Finishes the running marker animations and takes the bubbles off.
+        binder?.unbindOverlays()
+        binder = nil
+        markerAnimationCoordinator?.unbind()
+        markerAnimationCoordinator = nil
+        infoBubbleCoordinator = nil
         // 登録済みオーバーレイコントローラ（拡張モジュール含む）を破棄する。
         controller?.destroy()
         state.setController(nil as ArcGISMapViewController?)
@@ -626,10 +649,7 @@ private final class ArcGISMapViewModel: ObservableObject, MarkerRenderingSupport
         strategyMarkerController?.destroy()
         strategyMarkerController = nil
         hullPolygonController = nil
-        infoBubbleCoordinator?.unbind()
-        infoBubbleCoordinator = nil
-        binder?.unbindOverlays()
-        binder = nil
+        markersHandedToStrategy = false
         didBind = false
         NSLog("[MapConductor][ArcGIS] unbind end")
     }
@@ -768,7 +788,7 @@ private final class ArcGISMapViewModel: ObservableObject, MarkerRenderingSupport
     }
 
     func syncInfoBubbles(_ bubbles: [InfoBubble]) {
-        infoBubbleCoordinator?.syncInfoBubbles(bubbles)
+        binder?.applyInfoBubbles(bubbles)
     }
 
     func updateInfoBubbleLayouts() {
@@ -936,18 +956,17 @@ private final class ArcGISMapViewModel: ObservableObject, MarkerRenderingSupport
             NSLog("[MapConductor][ArcGIS] updateContent skipped because controller is nil")
             return
         }
-        controller.markerController.tilingOptions = content.markerTilingOptions
-        let hostContent = binder?.apply(content)
-        if hasConnectedStrategy {
-            await controller.markerController.syncMarkers([])
-        } else {
-            await controller.markerController.syncMarkers(hostContent?.markers ?? content.markers)
+        binder?.apply(content)
+        controller.markerController.tilingOptions = binder?.scope.markerTilingOptions ?? .Default
+        if markersHandedToStrategy != hasConnectedStrategy {
+            markersHandedToStrategy = hasConnectedStrategy
+            binder?.scope.markerCollector.flush()
         }
         contentRasterLayers = content.rasterLayers.map { $0.state }
         syncRasterLayers()
         controller.polygonController.tiler?.refreshIfServerMoved()
-        if controller.polylineController.tiler?.setOptions(content.polylineTilingOptions) == true { binder?.scope.polylineCollector.flush() }
-        if controller.circleController.tiler?.setOptions(content.circleTilingOptions) == true { binder?.scope.circleCollector.flush() }
+        if controller.polylineController.tiler?.setOptions(binder?.scope.polylineTilingOptions ?? .Default) == true { binder?.scope.polylineCollector.flush() }
+        if controller.circleController.tiler?.setOptions(binder?.scope.circleTilingOptions ?? .Default) == true { binder?.scope.circleCollector.flush() }
         controller.polylineController.tiler?.refreshIfServerMoved()
         controller.circleController.tiler?.refreshIfServerMoved()
         for handler in content.polygonSyncHandlers {
@@ -956,7 +975,6 @@ private final class ArcGISMapViewModel: ObservableObject, MarkerRenderingSupport
                 await hullController?.add(data: states)
             }
         }
-        syncInfoBubbles(content.infoBubbles)
     }
 }
 

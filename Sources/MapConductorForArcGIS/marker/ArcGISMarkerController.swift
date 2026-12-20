@@ -1,5 +1,4 @@
 import ArcGIS
-import Combine
 import CoreGraphics
 import Foundation
 @_spi(MapConductorDriver) import MapConductorCore
@@ -7,8 +6,6 @@ import UIKit
 
 @MainActor
 final class ArcGISMarkerController: AbstractMarkerController<Graphic, ArcGISMarkerRenderer> {
-    private var markerStatesById: [String: MarkerState] = [:]
-    private var markerSubscriptions: [String: AnyCancellable] = [:]
     private var draggingMarkerId: String?
 
     private weak var container: (any ArcGISMapContext)?
@@ -56,53 +53,11 @@ final class ArcGISMarkerController: AbstractMarkerController<Graphic, ArcGISMark
         )
     }
 
-    /// 同一一覧の再送を見抜く門番。詳細は型のコメントに。
-    private var syncIdentity = MarkerListIdentity()
-
-    func syncMarkers(_ markers: [MapConductorCore.Marker]) async {
-        // 同じ一覧の再送は入口で帰す。SwiftUI はカメラが動くたびに body を
-        // 再評価し、そのたびに全マーカーがここへ来る。なぜそれが実害か
-        // （144k 件で操作の 89% が凍った）は core の MarkerListIdentity に。
-        guard syncIdentity.shouldProcess(markers) else {
-            _ = markers // 何も要らない。既に全部届いている。
-            return
-        }
-        let newIds = Set(markers.map(\.id))
-        let oldIds = Set(markerStatesById.keys)
-        var next: [String: MarkerState] = [:]
-        var shouldSyncList = oldIds != newIds
-
-        for marker in markers {
-            let state = marker.state
-            if let existingState = markerStatesById[state.id], existingState !== state {
-                markerSubscriptions[state.id]?.cancel()
-                markerSubscriptions.removeValue(forKey: state.id)
-                shouldSyncList = true
-            }
-            if !markerManager.hasEntity(state.id) {
-                shouldSyncList = true
-            }
-            next[state.id] = state
-        }
-
-        for id in oldIds.subtracting(newIds) {
-            markerSubscriptions[id]?.cancel()
-            markerSubscriptions.removeValue(forKey: id)
-        }
-
-        markerStatesById = next
-
-        if shouldSyncList {
-            await add(data: markers.map(\.state))
-        }
-
-        markers.forEach { subscribeToMarker($0.state) }
-    }
-
     /// android-sdk の `AbstractMarkerController.find()` と同じく、タップ点の周りのマーカーを候補にし、
     /// 指の下にアイコン（ラベル込み）が描かれているものを優先する（``MarkerHitTest/pick``）。
     ///
     /// 投影できない場合（proxy 未接続など）は判定できないので、従来どおり最近傍を返す。
+
     override func find(position: GeoPointProtocol) -> MarkerEntity<Graphic>? {
         // 基底の `find` は nonisolated だが、呼び出し元はタップ処理（`handleTap`）だけで
         // 常にメインアクター上。投影 API（`ArcGISMapContext`）はメインアクター隔離のため、
@@ -249,9 +204,6 @@ final class ArcGISMarkerController: AbstractMarkerController<Graphic, ArcGISMark
     }
 
     func unbind() {
-        markerSubscriptions.values.forEach { $0.cancel() }
-        markerSubscriptions.removeAll()
-        markerStatesById.removeAll()
         draggingMarkerId = nil
         tileRenderer = nil
         if let routeId = tileRouteId {
@@ -325,17 +277,5 @@ final class ArcGISMarkerController: AbstractMarkerController<Graphic, ArcGISMark
             state: { $0.state },
             project: { container.screenPoint(fromLocation: $0.toArcGISPoint(spatialReference: .wgs84)) }
         )
-    }
-
-    private func subscribeToMarker(_ state: MarkerState) {
-        guard markerSubscriptions[state.id] == nil else { return }
-        markerSubscriptions[state.id] = state.onChange { [weak self] in
-            guard let self, self.markerStatesById[state.id] != nil else { return }
-            self.onUpdateInfoBubble(state.id)
-            Task {
-                await self.update(state: state)
-                self.onUpdateInfoBubble(state.id)
-            }
-        }
     }
 }
