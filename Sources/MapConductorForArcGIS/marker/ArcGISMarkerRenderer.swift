@@ -39,6 +39,8 @@ final class ArcGISMarkerRenderer: MarkerOverlayRendererProtocol, MarkerDrawOrder
     /// (projection-independent: correct on tilted/rotated/globe views) and the
     /// native graphic is hidden for the duration.
     var animationOverlay: (any MarkerAnimationOverlayHost)?
+    /// The overlay runs of each marker's animations: the latest one shows the marker.
+    private let animationRuns = MarkerAnimationRuns()
 
     init(markerLayer: GraphicsOverlay, container: any ArcGISMapContext) {
         self.markerLayer = markerLayer
@@ -146,22 +148,20 @@ final class ArcGISMarkerRenderer: MarkerOverlayRendererProtocol, MarkerDrawOrder
                 longitude: entity.state.position.longitude,
                 altitude: entity.state.position.altitude ?? 0
             ).toArcGISPoint(spatialReference: SpatialReference.wgs84)
-            graphic.isVisible = false
             animateStartListener?(entity.state)
             let icon = (entity.state.icon ?? DefaultMarkerIcon()).toBitmapIcon()
             let visibleAfter = entity.visible
-            overlay.start(MarkerAnimationOverlayEntry(
-                id: entity.state.id,
+            animationRuns.play(
+                on: overlay,
                 state: entity.state,
                 icon: icon,
                 animation: animation,
                 duration: duration,
-                onFinished: { [weak self] in
-                    graphic.isVisible = visibleAfter
-                    entity.state.animate(nil)
-                    self?.animateEndListener?(entity.state)
-                }
-            ))
+                hide: { graphic.isVisible = false },
+                // onChange keeps this Graphic (prev.marker), so it is the one on the map.
+                show: { graphic.isVisible = visibleAfter },
+                ended: { [weak self] in self?.animateEndListener?(entity.state) }
+            )
             return
         }
 
