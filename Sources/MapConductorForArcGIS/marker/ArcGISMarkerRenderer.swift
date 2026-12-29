@@ -3,9 +3,7 @@ import ArcGIS
 import UIKit
 
 @MainActor
-final class ArcGISMarkerRenderer: MarkerOverlayRendererProtocol, MarkerDrawOrderFrameReceiver {
-    typealias ActualMarker = Graphic
-
+final class ArcGISMarkerRenderer: AbstractMarkerOverlayRenderer<Graphic>, MarkerDrawOrderFrameReceiver {
     private static let maxConcurrentAnimations = 30
 
     let markerLayer: GraphicsOverlay
@@ -32,22 +30,13 @@ final class ArcGISMarkerRenderer: MarkerOverlayRendererProtocol, MarkerDrawOrder
     private var markerAnimationRunners: [String: MarkerAnimationRunner] = [:]
     private var deferredAnimateAttemptsById: [String: Int] = [:]
 
-    var animateStartListener: OnMarkerEventHandler?
-    var animateEndListener: OnMarkerEventHandler?
-
-    /// When set, drop/bounce animations run on the screen-space overlay layer
-    /// (projection-independent: correct on tilted/rotated/globe views) and the
-    /// native graphic is hidden for the duration.
-    var animationOverlay: (any MarkerAnimationOverlayHost)?
-    /// The overlay runs of each marker's animations: the latest one shows the marker.
-    private let animationRuns = MarkerAnimationRuns()
-
     init(markerLayer: GraphicsOverlay, container: any ArcGISMapContext) {
         self.markerLayer = markerLayer
         self.container = container
+        super.init()
     }
 
-    func onAdd(data: [MarkerOverlayAddParams]) async -> [Graphic?] {
+    override func onAdd(data: [MarkerOverlayAddParams]) async -> [Graphic?] {
         data.map { params in
             let graphic = makeGraphic(state: params.state, bitmapIcon: params.bitmapIcon)
             stackOrder.place(graphic, params.state.zIndex, tie: tie(params.state))
@@ -56,7 +45,7 @@ final class ArcGISMarkerRenderer: MarkerOverlayRendererProtocol, MarkerDrawOrder
         }
     }
 
-    func onChange(data: [MarkerOverlayChangeParams<Graphic>]) async -> [Graphic?] {
+    override func onChange(data: [MarkerOverlayChangeParams<Graphic>]) async -> [Graphic?] {
         data.map { params in
             let graphic = params.prev.marker ?? makeGraphic(state: params.current.state, bitmapIcon: params.bitmapIcon)
             graphic.geometry = params.current.state.position.toArcGISPoint(spatialReference: .wgs84)
@@ -74,7 +63,7 @@ final class ArcGISMarkerRenderer: MarkerOverlayRendererProtocol, MarkerDrawOrder
         }
     }
 
-    func onRemove(data: [MarkerEntity<Graphic>]) async {
+    override func onRemove(data: [MarkerEntity<Graphic>]) async {
         stackOrder.forget(data.compactMap(\.marker))
         for entity in data {
             markerAnimationRunners[entity.state.id]?.stop()
@@ -86,7 +75,7 @@ final class ArcGISMarkerRenderer: MarkerOverlayRendererProtocol, MarkerDrawOrder
         }
     }
 
-    func onAnimate(entity: MarkerEntity<Graphic>) async {
+    override func onAnimate(entity: MarkerEntity<Graphic>) async {
         guard markerAnimationRunners[entity.state.id] == nil else { return }
         guard let animation = entity.state.getAnimation() else { return }
 
@@ -103,7 +92,13 @@ final class ArcGISMarkerRenderer: MarkerOverlayRendererProtocol, MarkerDrawOrder
     /// 並び（後ろほど上）で描かれ、`zIndex=1` を先に足すと後から足した `zIndex` なしの下になった
     /// （iPad。`surfacePlacement` を `.drapedBillboarded` にしても同じ）。そこで並びも順位の順に
     /// 保つ。並んでいれば何もしない。崩れていたときだけ入れ直す。
-    func onPostProcess() async {
+    /// onChange keeps the Graphic (prev.marker), so the entity's is the one on
+    /// the map; shown again only if the state is visible.
+    override func setMarkerVisible(_ entity: MarkerEntity<Graphic>, visible: Bool) {
+        entity.marker?.isVisible = visible && entity.visible
+    }
+
+    override func onPostProcess() async {
         syncOverlayOrderIfNeeded()
     }
 
@@ -125,7 +120,7 @@ final class ArcGISMarkerRenderer: MarkerOverlayRendererProtocol, MarkerDrawOrder
         markerLayer.addGraphics(sorted)
     }
 
-    func unbind() {
+    override func unbind() {
         markerAnimationRunners.values.forEach { $0.stop() }
         markerAnimationRunners.removeAll()
         deferredAnimateAttemptsById.removeAll()
@@ -142,26 +137,13 @@ final class ArcGISMarkerRenderer: MarkerOverlayRendererProtocol, MarkerDrawOrder
         // Preferred path: animate the marker image on the screen-space overlay.
         // Projection-independent (3D SceneView / rotated headings stay correct)
         // and needs none of the deferral/projection sanity checks below.
-        if let overlay = animationOverlay {
+        if animationOverlay != nil {
             graphic.geometry = GeoPoint(
                 latitude: entity.state.position.latitude,
                 longitude: entity.state.position.longitude,
                 altitude: entity.state.position.altitude ?? 0
             ).toArcGISPoint(spatialReference: SpatialReference.wgs84)
-            animateStartListener?(entity.state)
-            let icon = (entity.state.icon ?? DefaultMarkerIcon()).toBitmapIcon()
-            let visibleAfter = entity.visible
-            animationRuns.play(
-                on: overlay,
-                state: entity.state,
-                icon: icon,
-                animation: animation,
-                duration: duration,
-                hide: { graphic.isVisible = false },
-                // onChange keeps this Graphic (prev.marker), so it is the one on the map.
-                show: { graphic.isVisible = visibleAfter },
-                ended: { [weak self] in self?.animateEndListener?(entity.state) }
-            )
+            animateOnOverlay(entity: entity)
             return
         }
 
