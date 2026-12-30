@@ -5,8 +5,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/Esri/arcgis-maps-sdk-swift",
       "state" : {
-        "revision" : "fbd6c04e9c5b94af6556488de1e770bacf44fc3a",
-        "version" : "300.1.0"
+        "revision" : "7d9ef262c948c3b351bd63fb43eadff620245385",
+        "version" : "300.2.0"
       }
     }
   ],

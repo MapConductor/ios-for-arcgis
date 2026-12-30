@@ -34,5 +34,5 @@ Pod::Spec.new do |s|
   #
   # Nothing else about the SDK's version lives here - bump it in ArcGIS.podspec and in
   # Package.swift/Package.resolved together.
-  s.dependency "ArcGIS", "300.1.0"
+  s.dependency "ArcGIS", "300.2.0"
 end

@@ -5,7 +5,7 @@
 # .binaryTarget が指しているのと同じ URL / checksum をここに書き写し、CocoaPods の :http
 # ソースとして利用者の環境へ直接ダウンロードさせる。
 #
-#   https://github.com/Esri/arcgis-maps-sdk-swift/blob/300.1.0/Package.swift
+#   https://github.com/Esri/arcgis-maps-sdk-swift/blob/300.2.0/Package.swift
 #
 # **バイナリは MapConductor 側に一切置かない**（Esri の SDK を再配布する権利は無い）。この
 # ファイルはメタデータだけで、実体は毎回 Esri の CDN から降りてくる。SPM 経由で入れたときと
@@ -20,7 +20,7 @@ Pod::Spec.new do |s|
   # 出すことはないので、trunk 上で名前が衝突する心配はしなくてよい。
   s.name = "ArcGIS"
   # Esri の SDK バージョンをそのまま名乗る。MapConductor 自身のバージョンとは無関係。
-  s.version = "300.1.0"
+  s.version = "300.2.0"
   s.summary = "Esri's official ArcGIS Maps SDK for Swift binary, fetched from Esri's CDN."
   s.description = <<-DESC
     A metadata-only podspec that points CocoaPods at the official ArcGIS Maps SDK for Swift
@@ -38,8 +38,8 @@ Pod::Spec.new do |s|
   # ArcGIS Maps SDK for Swift 300.x requires iOS 18 (Esri's Package.swift declares .iOS(.v18)).
   s.platform = :ios, "18.0"
   s.source = {
-    :http => "https://gisupdates.esri.com/ArcGIS_MapsSDK/300.1.0/ArcGIS-Swift-v300.1.xcframework.zip",
-    :sha256 => "c6d5bef8a22c23c3c39a9e2cdf4fc2712dd209fc18746f583e7fbb94512868e5",
+    :http => "https://gisupdates.esri.com/ArcGIS_MapsSDK/300.2.0/ArcGIS-Swift-v300.2.xcframework.zip",
+    :sha256 => "26e71b480ae3148ba917746f9272e22b917985ebb132b1129594621f6b7c3842",
   }
   # 300.x の zip は直下に ArcGIS.xcframework 1 個だけ（200.x では CoreArcGIS.xcframework が
   # 別バイナリとして分かれていたが、300 で統合された）。
