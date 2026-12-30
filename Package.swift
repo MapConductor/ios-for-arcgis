@@ -24,7 +24,7 @@ let package = Package(
     ],
     dependencies: [
         coreDependency,
-        .package(url: "https://github.com/Esri/arcgis-maps-sdk-swift", from: "300.1.0"),
+        .package(url: "https://github.com/Esri/arcgis-maps-sdk-swift", from: "300.2.0"),
     ],
     targets: [
         .target(
