@@ -176,7 +176,11 @@ final class ArcGISMapView2DController: MapViewControllerProtocol {
         cameraMoveEndListener?(cameraPosition)
     }
 
-    func notifyMapClick(_ point: GeoPoint) { mapClickListener?(point) }
+    /// The app's listener, then the map's click observers (see `ArcGISMapViewController.notifyMapClick`).
+    func notifyMapClick(_ point: GeoPoint) {
+        mapClickListener?(point)
+        overlayControllers.dispatchMapClick(point)
+    }
     func notifyMapLongClick(_ point: GeoPoint) { mapLongClickListener?(point) }
     func notifyMapInitialized() { mapInitializedListener?(.MapCreated) }
 

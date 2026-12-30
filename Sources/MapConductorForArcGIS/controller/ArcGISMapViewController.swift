@@ -222,8 +222,12 @@ final class ArcGISMapViewController: MapViewControllerProtocol {
         cameraMoveEndListener?(cameraPosition)
     }
 
+    /// The app's listener, then the map's click observers: this coordinator
+    /// does not derive from `MapViewCoordinatorBase`, whose `onMapClick` would
+    /// tell them.
     func notifyMapClick(_ point: GeoPoint) {
         mapClickListener?(point)
+        overlayControllers.dispatchMapClick(point)
     }
 
     func notifyMapLongClick(_ point: GeoPoint) {
